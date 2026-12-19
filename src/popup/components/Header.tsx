@@ -1,12 +1,17 @@
 import { ClassValue } from 'clsx';
-import { LucideIcon, RotateCcw } from 'lucide-react';
-import { ArrowLeft, List, Settings } from 'lucide-react';
-import React, { useState, useEffect } from 'react';
+import { LucideIcon } from 'lucide-react';
+import {
+  ArrowLeft,
+  BarChart3,
+  List,
+  PartyPopper,
+  Settings,
+  Trophy,
+} from 'lucide-react';
+import React from 'react';
 import { useLocation } from 'react-router-dom';
 import { Link } from 'react-router-dom';
-import browser, { type Permissions } from 'webextension-polyfill';
-import { Button } from './ui/button';
-import { Badge } from '@/components/ui/badge';
+import HeaderMessage from '@/components/HeaderMessage';
 import {
   NavigationMenu,
   NavigationMenuContent,
@@ -17,8 +22,7 @@ import {
   NavigationMenuTrigger,
   navigationMenuTriggerStyle,
 } from '@/components/ui/navigation-menu';
-import remote from '@/remote';
-import { askOriginPermissions, cn } from '@/utils';
+import { cn } from '@/utils';
 
 type iconProps = {
   to?: string;
@@ -31,13 +35,11 @@ type HeaderProps = {
   className?: ClassValue[];
 };
 
-type BannerProps = {
-  remoteAvailable: boolean;
-};
-
 const routeTitles: { [key: string]: string } = {
   '/settings': 'Settings',
+  '/developer': 'Developer info',
   '/general': 'Leaderboard',
+  '/recover': 'Recover account',
 };
 
 const HeaderIcon = (props: iconProps) => {
@@ -60,113 +62,34 @@ const HeaderIcon = (props: iconProps) => {
   );
 };
 
-const Banner = (props: BannerProps) => {
-  if (!props.remoteAvailable)
-    return (
-      <div className="flex items-center justify-center bg-destructive p-1 text-destructive-foreground">
-        Remote not available
-      </div>
-    );
+const ListItem = (props: { href: string; title: string; icon: LucideIcon }) => {
+  const { pathname } = useLocation();
 
-  const [alarms, setAlarms] = useState<browser.Alarms.Alarm[]>([]);
-  const [permissions, setPermissions] = useState<Permissions.AnyPermissions>(
-    {}
-  );
-  useEffect(() => {
-    const fetchAlarms = async () => {
-      const alarms = await browser.alarms.getAll();
-      setAlarms(alarms);
-    };
-    const fetchPermissions = async () => {
-      setPermissions(await browser.permissions.getAll());
-    };
-    fetchAlarms();
-    fetchPermissions();
-  }, []);
-
-  if (alarms.length === 0)
-    return (
-      <div className="flex items-center justify-center gap-2 bg-secondary p-1 text-secondary-foreground">
-        <span>Something went wrong, please restart the extension.</span>
-        <Button
-          className="size-3"
-          variant={'ghost'}
-          size={'icon'}
-          onClick={() => browser.runtime.reload()}
-        >
-          <RotateCcw className="hover:animate-spin" />
-        </Button>
-      </div>
-    );
-
-  if (permissions.origins && permissions.origins.length === 0)
-    return (
-      <div className="flex items-center justify-center gap-2 bg-secondary p-1 text-secondary-foreground">
-        <span>Pop-a-loon is missing recommended permissions.</span>
-        <Button
-          variant={'link'}
-          className="h-fit p-0 text-xs"
-          onClick={async () => {
-            await askOriginPermissions();
-            setPermissions(await browser.permissions.getAll());
-          }}
-        >
-          Allow
-        </Button>
-      </div>
-    );
-
-  return null;
-};
-
-const ListItem = (props: {
-  href: string;
-  title: string;
-  children: string;
-  beta?: boolean;
-}) => {
   return (
-    <NavigationMenuLink
-      className={cn(
-        navigationMenuTriggerStyle(),
-        'flex h-auto w-full flex-col items-start justify-start px-2.5 py-1.5 pb-2'
-      )}
-      asChild
-    >
-      <Link to={props.href} className="relative w-full">
-        <h2 className="text-base font-semibold">{props.title}</h2>
-        {props.beta && (
-          <Badge
-            variant="outline"
-            className="absolute right-1 top-1 ml-1 border-destructive bg-background px-2 text-[10px] leading-none"
-            title="This feature is in beta and may not work as expected."
-          >
-            Beta
-          </Badge>
+    <li>
+      <NavigationMenuLink
+        className={cn(
+          navigationMenuTriggerStyle(),
+          'h-9 w-full justify-start gap-2 px-2.5'
         )}
-
-        <p
-          className="w-full truncate text-xs text-muted-foreground"
-          title={props.children}
-        >
-          {props.children}
-        </p>
-      </Link>
-    </NavigationMenuLink>
+        active={pathname === props.href}
+        asChild
+      >
+        <Link to={props.href}>
+          <props.icon size={16} className="shrink-0 text-muted-foreground" />
+          {props.title}
+        </Link>
+      </NavigationMenuLink>
+    </li>
   );
 };
 
 export default (props: HeaderProps) => {
-  const [isAvailable, setIsAvailable] = useState<boolean>(true);
   const location = useLocation();
 
   const title = Object.keys(routeTitles).includes(location.pathname)
     ? routeTitles[location.pathname]
     : props.title || 'Pop-a-loon';
-
-  useEffect(() => {
-    remote.isAvailable().then(setIsAvailable);
-  }, []);
 
   return (
     <>
@@ -192,16 +115,18 @@ export default (props: HeaderProps) => {
               </NavigationMenuTrigger>
               <NavigationMenuContent>
                 <NavigationMenuIndicator />
-                <ul className="grid w-[400px] grid-cols-2 p-2">
-                  <ListItem href="/general" title="Leaderboard">
-                    View the top players of all time.
-                  </ListItem>
-                  <ListItem href="/statistics" title="History" beta>
-                    View your pop history.
-                  </ListItem>
-                  <ListItem href="/discovery" title="Discovered balloons">
-                    A list of your discovered balloons.
-                  </ListItem>
+                <ul className="w-max p-1">
+                  <ListItem href="/general" title="Leaderboard" icon={Trophy} />
+                  <ListItem
+                    href="/statistics"
+                    title="History"
+                    icon={BarChart3}
+                  />
+                  <ListItem
+                    href="/discovery"
+                    title="Discovered balloons"
+                    icon={PartyPopper}
+                  />
                 </ul>
               </NavigationMenuContent>
             </NavigationMenuItem>
@@ -211,7 +136,7 @@ export default (props: HeaderProps) => {
           </NavigationMenuList>
         </NavigationMenu>
       </header>
-      <Banner remoteAvailable={isAvailable} />
+      {location.pathname !== '/recover' && <HeaderMessage />}
     </>
   );
 };

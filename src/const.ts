@@ -1,5 +1,6 @@
 import * as Balloons from '@/balloons';
 import { LogLevelNumbers } from '@/managers/log';
+import type { MessageId } from '@/popup/messages';
 
 //
 // * Config types
@@ -10,6 +11,9 @@ type _initialConfig = {
   spawnRate: number;
   fullScreenVideoSpawn: boolean;
 } & RemoteConfig;
+
+export const DEV_NOREMOTE =
+  process.env.REMOTE === 'noremote' && process.env.NODE_ENV !== 'production';
 
 export const initalConfig: _initialConfig = {
   // Local config
@@ -36,10 +40,13 @@ export type User = {
   id: string;
   username?: string;
   email?: string;
+  hasRecoveryCode?: boolean;
   count: number;
   updatedAt: string;
   createdAt: string;
 };
+
+export type HistoryBucket = 'day' | 'week' | 'month';
 
 export type HistoryNode = {
   date: Date;
@@ -59,6 +66,9 @@ export type RemoteConfig = {
 
 export type RemoteResponse = {
   user: User;
+  recoveryCode: {
+    code: string;
+  };
   count: {
     id: string;
     count: number;
@@ -69,6 +79,13 @@ export type RemoteResponse = {
     version: string;
   };
   configuration: RemoteConfig;
+  spawnToken: {
+    serverTime: number;
+    spawnToken: string;
+    balloonType: BalloonName;
+    spawnAt: number;
+    expiresAt: number;
+  };
   leaderboard: {
     user: User;
     rank: number | null;
@@ -79,6 +96,7 @@ export type RemoteResponse = {
   };
   popHistory: {
     history: HistoryNode[];
+    bucket?: HistoryBucket;
   };
   scores: {
     scores: {
@@ -91,7 +109,10 @@ export type RemoteResponse = {
 export type Endpoint =
   | '/status'
   | '/configuration'
+  | '/configuration/spawn-token'
   | '/user/new'
+  | '/user/recovery-code'
+  | '/auth/recover'
   | '/user/:id'
   | '/user'
   | '/user/count/increment'
@@ -111,11 +132,30 @@ export type SyncStorageStructure = {
   token: string;
   user: User;
   snooze: number | null;
+  accountInitialized?: boolean;
+  needsRecovery?: boolean;
+  recoveryCodeSaved?: boolean;
+  /** When the user dismissed each message, in milliseconds since the epoch. */
+  dismissedMessages?: Partial<Record<MessageId, number>>;
 };
 export type SyncStorageKey = keyof SyncStorageStructure;
 
+// The backend's server-owned spawn schedule, cached locally so the background
+// worker can survive suspension between scheduling and spawning.
+export type SpawnSchedule = {
+  spawnToken: string;
+  balloonType: BalloonName;
+  spawnAt: number;
+  expiresAt: number;
+  spawned?: boolean;
+};
+
 export type LocalStorageStructure = {
   loglevel?: LogLevelNumbers;
+  pendingRecoveryCode?: string;
+  /** The last background setup threw; a restart is scheduled. */
+  setupFailed?: boolean;
+  spawnSchedule?: SpawnSchedule;
 };
 export type LocalStorageKey = keyof LocalStorageStructure;
 
@@ -131,6 +171,7 @@ type UpdateCounterMessage = {
 type IncrementCount = {
   action: 'incrementCount';
   type: BalloonName;
+  spawnToken?: string;
 };
 
 type SpawnBalloonMessage = {
@@ -142,17 +183,66 @@ type SetLogLevelMessage = {
   level: LogLevelNumbers;
 };
 
+type GetDebugInfoMessage = {
+  action: 'getDebugInfo';
+};
+
+type GetSpawnTokenMessage = {
+  action: 'getSpawnToken';
+};
+
+export type SpawnFailureReason =
+  | 'disabled'
+  | 'in_flight'
+  | 'fetch_failed'
+  | 'skipped'
+  | 'page_not_allowed';
+
+export type SpawnBalloonNowResponse =
+  | { ok: true }
+  | { ok: false; reason: SpawnFailureReason };
+
+type SpawnBalloonNowMessage = {
+  action: 'spawnBalloonNow';
+  balloonType?: BalloonName;
+};
+
+export type SpawnTokenMessageResponse = Pick<
+  SpawnSchedule,
+  'spawnToken' | 'balloonType'
+>;
+
+/** State that only lives in the background worker. */
+export type DebugInfoResponse = {
+  startedAt: number;
+  lastSpawn: number | null;
+  spawnTimeout: number | null;
+  remoteAvailable: boolean | null;
+  remoteLastChecked: number | null;
+  logLevel: LogLevelNumbers;
+  version: string;
+  mode: string;
+  browser: string;
+};
+
 export type Message =
   | UpdateCounterMessage
   | IncrementCount
   | SpawnBalloonMessage
-  | SetLogLevelMessage;
+  | SpawnBalloonNowMessage
+  | SetLogLevelMessage
+  | GetDebugInfoMessage
+  | GetSpawnTokenMessage;
 
 //
 // * Alarms
 //
 
-export type AlarmName = 'spawnBalloon' | 'restart';
+export type AlarmName =
+  | 'spawnBalloon'
+  | 'refreshSpawnToken'
+  | 'retrySpawnToken'
+  | 'restart';
 
 //
 // * Development
@@ -178,7 +268,16 @@ export const devRemoteResponse: Record<Endpoint, any> = new Proxy(
       },
     },
     '/user/count/increment': {},
+    '/configuration/spawn-token': {
+      serverTime: Date.now(),
+      spawnToken: 'dev-token-' + Math.random().toString(36).slice(2),
+      balloonType: 'default' as BalloonName,
+      spawnAt: Date.now() + 5000,
+      expiresAt: Date.now() + 35000,
+    },
     '/user/new': { token: 'token', ...dev_user },
+    '/user/recovery-code': { code: 'ABCD-EFGH-JKLM-NPQR-STUV-WXYZ' },
+    '/auth/recover': { token: 'token', ...dev_user },
     '/user/:id': dev_user,
     '/user': dev_user,
     '/leaderboard': {

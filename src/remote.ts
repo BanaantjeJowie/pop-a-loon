@@ -12,6 +12,19 @@ interface RequestParams {
   [key: string]: string | number | undefined;
 }
 
+/**
+ * Stay below the 30 seconds after which browsers stop an idle background, so a
+ * server that never answers becomes a normal error.
+ */
+const REQUEST_TIMEOUT_MS = 20 * 1000;
+
+export class AuthenticationError extends Error {
+  constructor() {
+    super('Authentication failed');
+    this.name = 'AuthenticationError';
+  }
+}
+
 class BackendAPI {
   private static instance: BackendAPI;
   private static readonly BASE_URL =
@@ -31,6 +44,18 @@ class BackendAPI {
     return BackendAPI.instance;
   }
 
+  public get baseUrl() {
+    return BackendAPI.BASE_URL;
+  }
+
+  public get availability() {
+    return this.available;
+  }
+
+  public get lastCheckedAt() {
+    return this.lastChecked?.getTime() ?? null;
+  }
+
   private async request<T>(
     method: 'GET' | 'POST' | 'PUT' | 'DELETE',
     endpoint: Endpoint,
@@ -46,20 +71,47 @@ class BackendAPI {
       return devRemoteResponse[endpoint] as any;
     }
     const url = new URL(`${BackendAPI.BASE_URL}/api${endpoint}`);
+    const searchParams = new URLSearchParams();
+    const body: Record<string, string> = {};
+
     if (params) {
-      Object.keys(params).forEach((key) => {
-        if (params[key] === undefined) return;
-        url.searchParams.append(key, String(params[key]));
-      });
+      for (const [key, value] of Object.entries(params)) {
+        if (value === undefined) continue;
+        // Credentials and spawn tokens belong in the body, never in the URL.
+        if (method === 'POST' && (key === 'code' || key === 'spawnToken')) {
+          body[key] = String(value);
+        } else {
+          searchParams.append(key, String(value));
+        }
+      }
     }
-    const response = await fetch(url.toString(), {
+
+    const fetchOptions: RequestInit = {
       method,
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
       headers: {
         authorization: (await storage.sync.get('token')) || '',
       },
-    });
+    };
+
+    if (searchParams.toString()) {
+      url.search = searchParams.toString();
+    }
+
+    if (Object.keys(body).length > 0) {
+      fetchOptions.headers = {
+        ...fetchOptions.headers,
+        'Content-Type': 'application/json',
+      };
+      fetchOptions.body = JSON.stringify(body);
+    }
+
+    const response = await fetch(url.toString(), fetchOptions);
     if (!response.ok) {
       log.error(response, await response.json());
+      if (response.status === 401 || response.status === 403) {
+        throw new AuthenticationError();
+      }
       throw new Error(`Failed to fetch ${url.toString()}`);
     }
     return response.json() as Promise<T>;
@@ -99,6 +151,14 @@ class BackendAPI {
     );
   }
 
+  public async getSpawnToken(spawnRate?: number) {
+    return await this.request<RemoteResponse['spawnToken']>(
+      'GET',
+      '/configuration/spawn-token',
+      { 'spawn-rate': spawnRate }
+    );
+  }
+
   public async NewUser(username?: string, email?: string) {
     return await this.request<
       Prettify<{ token: string } & RemoteResponse['user']>
@@ -108,11 +168,28 @@ class BackendAPI {
     });
   }
 
+  public async getSelf() {
+    return await this.request<RemoteResponse['user']>('GET', '/user');
+  }
+
   public async getUser(id: string) {
     return await this.request<RemoteResponse['user']>(
       'GET',
       `/user/${id as ':id'}`
     );
+  }
+
+  public async createRecoveryCode() {
+    return await this.request<RemoteResponse['recoveryCode']>(
+      'POST',
+      '/user/recovery-code'
+    );
+  }
+
+  public async recoverAccount(code: string) {
+    return await this.request<
+      Prettify<{ token: string } & RemoteResponse['user']>
+    >('POST', '/auth/recover', { code });
   }
 
   public async putUser(props: { [K in 'username' | 'email']?: string }) {
@@ -127,15 +204,18 @@ class BackendAPI {
       `/user`
     );
     await storage.sync.clear();
+    await storage.local.remove('pendingRecoveryCode');
+    await storage.local.remove('spawnSchedule');
     return response;
   }
 
-  public async incrementCount(type: BalloonName) {
+  public async incrementCount(type: BalloonName, spawnToken?: string) {
     return await this.request<RemoteResponse['count']>(
       'POST',
       '/user/count/increment',
       {
         type,
+        spawnToken,
       }
     );
   }

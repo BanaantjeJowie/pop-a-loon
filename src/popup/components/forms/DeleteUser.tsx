@@ -1,8 +1,10 @@
-import React, { useEffect, useState } from 'react';
-import browser from 'webextension-polyfill';
-import { useForm } from 'react-hook-form';
-import { z } from 'zod';
 import { zodResolver } from '@hookform/resolvers/zod';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { useForm } from 'react-hook-form';
+import browser from 'webextension-polyfill';
+import { z } from 'zod';
+import { createDeleteUserSchema } from './deleteUserSchema';
+import { Button } from '@/components/ui/button';
 import {
   Form,
   FormControl,
@@ -13,22 +15,26 @@ import {
   FormMessage,
 } from '@/components/ui/form';
 import { Input } from '@/components/ui/input';
-import { Button } from '@/components/ui/button';
-import storage from '@/managers/storage';
 import { User } from '@/const';
+import storage from '@/managers/storage';
 import remote from '@/remote';
 
 export default () => {
   const [user, setUser] = useState<User | null>(null);
+  const username = user?.username;
+  // react-hook-form reads the resolver only once, so read the username through
+  // a ref instead of rebuilding the schema after the profile loads.
+  const usernameRef = useRef<string | undefined>(undefined);
 
-  const deleteFormSchema = z.object({
-    username: z.string().refine((value) => value === user?.username),
-  });
+  const deleteFormSchema = useMemo(
+    () => createDeleteUserSchema(() => usernameRef.current),
+    []
+  );
 
   const deleteForm = useForm<z.infer<typeof deleteFormSchema>>({
     resolver: zodResolver(deleteFormSchema),
     defaultValues: {
-      username: '',
+      confirmation: '',
     },
   });
 
@@ -41,6 +47,7 @@ export default () => {
   useEffect(() => {
     const loadUser = async () => {
       const storedUser = await storage.sync.get('user');
+      usernameRef.current = storedUser?.username;
       setUser(storedUser);
     };
 
@@ -55,16 +62,22 @@ export default () => {
       >
         <FormField
           control={deleteForm.control}
-          name="username"
+          name="confirmation"
           render={({ field }) => (
             <>
               <FormItem>
                 <FormLabel>
-                  Enter your username <b>{user?.username}</b> to continue:
+                  {username ? (
+                    <>
+                      Enter your username <b>{username}</b> to continue:
+                    </>
+                  ) : (
+                    'Type DELETE to confirm:'
+                  )}
                 </FormLabel>
                 <FormControl>
                   <div className="flex w-full max-w-sm items-center space-x-2">
-                    <Input id="usernameDelete" {...field} />
+                    <Input id="confirmationDelete" {...field} />
                     <Button type="submit">Delete my account</Button>
                   </div>
                 </FormControl>
